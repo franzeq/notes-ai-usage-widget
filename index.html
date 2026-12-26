@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+<style>
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  body {
+    font: 600 10.5px/1.25 "Segoe UI", system-ui, sans-serif;
+    color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.9), 0 0 4px rgba(0,0,0,.6);
+    /* No native drag region: the drag is custom (main.js, with snapping). */
+    user-select: none; cursor: default;
+  }
+  #root {
+    width: max-content; /* so the window (small while zoom grows) doesn't shrink it when measuring */
+    box-sizing: border-box; /* the fill (onFill) sets the outer size, border included */
+    display: inline-flex; gap: 10px; padding: 8px 10px;
+    background: rgba(0,0,0,var(--opacity,.5)); border: 1px solid rgba(255,255,255,.22);
+    border-radius: 12px; transition: border-color .15s;
+  }
+  /* Selected together with the notes (Ctrl+click): orange border; in a group it only moves, no zoom. */
+  body.active #root { border-color: rgba(217,119,87,.9); }
+  body.group #grip { display: none; }
+  .prov { position: relative; display: flex; flex-direction: column; align-items: center; width: 92px; }
+  .prov.stale > :not(.badge) { opacity: .55; }
+  /* Age of a dimmed reading: overlaid (absolute), takes no space. */
+  /* The widget's own style in miniature: same veil, same faint border, text like the "5h"/"Wk" labels. */
+  .badge { position: absolute; top: -2px; right: 1px; padding: 0 4px; border-radius: 6px;
+    background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.22);
+    font-size: 9px; font-weight: 500; color: rgba(255,255,255,.8); text-shadow: 0 1px 2px rgba(0,0,0,.9); }
+  /* Separate divider (not a border of .prov), so it isn't dimmed with a stale provider. */
+  .sep { width: 1px; align-self: stretch; background: rgba(255,255,255,.15); }
+  svg.rings { width: 64px; height: 64px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
+  .track { fill: none; stroke: rgba(255,255,255,.16); }
+  .ring { fill: none; stroke-linecap: round; transition: stroke-dashoffset .6s, stroke .6s; }
+  .rows { margin-top: 4px; display: grid; grid-template-columns: auto auto 1fr; column-gap: 5px; width: 100%; }
+  .rows .label { opacity: .75; font-weight: 500; }
+  .rows .pct { text-align: right; }
+  .rows .t { text-align: right; opacity: .85; font-weight: 500; white-space: nowrap; }
+  /* config.vertical: stacked */
+  body.vertical #root { flex-direction: column; }
+  body.vertical .sep { width: auto; height: 1px; }
+  /* Resize grip (zoom of the whole widget). Always visible but faint. */
+  #grip {
+    position: fixed; right: 2px; bottom: 2px; width: 12px; height: 12px;
+    -webkit-app-region: no-drag; cursor: nwse-resize; opacity: .3; transition: opacity .2s;
+    background: linear-gradient(135deg, transparent 45%, #fff 45% 52%, transparent 52% 65%, #fff 65% 72%, transparent 72%);
+  }
+  #grip:hover { opacity: .8; }
+  /* config.grip: the corner pointing to the center of the screen (bottom-right by default). */
+  body[data-grip^="top"] #grip { bottom: auto; top: 2px; }
+  body[data-grip$="left"] #grip { right: auto; left: 2px; }
+  body[data-grip="bottom-left"] #grip { transform: scaleX(-1); cursor: nesw-resize; }
+  body[data-grip="top-right"] #grip { transform: scaleY(-1); cursor: nesw-resize; }
+  body[data-grip="top-left"] #grip { transform: rotate(180deg); }
+  .error { margin-top: 4px; font-weight: 500; font-size: 9.5px; text-align: center; white-space: pre-line; opacity: .9; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="grip"></div>
+<script src="icons.js"></script>
+<script>
+  const PROVIDERS = [
+    { key: 'claude', color: '#D97757' },
+    { key: 'codex', color: '#FFFFFF' },
+  ];
+  // Outer ring = weekly; inner ring = 5-hour session.
+  const RINGS = { weekly: { r: 28, width: 5 }, session: { r: 20.5, width: 4 } };
+  let last = null;
+  const params = new URLSearchParams(location.search);
+  if (params.get('vertical')) document.body.classList.add('vertical');
+  // config.ringSize: diameter in px (84 ≈ width of the text); without it, the 64 in the CSS.
+  if (params.get('ringSize')) document.head.insertAdjacentHTML('beforeend',
+    `<style>svg.rings { width: ${+params.get('ringSize')}px; height: ${+params.get('ringSize')}px; }</style>`);
+  // config.opacity (0-1) of the background veil; the opacity panel changes it live.
+  const setOpacity = (v) => document.documentElement.style.setProperty('--opacity', v);
+  if (params.get('opacity')) setOpacity(+params.get('opacity'));
+  window.bridge.onOpacityChange(setOpacity);
+
+  function remaining(v) {
+    if (!v) return null;
+    if (v.resetsAt && v.resetsAt <= Date.now()) return 100; // the window already reset
+    return Math.max(0, Math.min(100, 100 - v.used));
+  }
+
+  // With headroom, each window has its own color (5 h cyan, weekly green); when running low, yellow/red for both.
+  // Based on pace: what's left versus what "should" be left spending evenly (= % of the window still to go):
+  // yellow if >10 points below or <20 % overall, red if >25 points below or <15 % overall.
+  // Usage comes in bursts at the start of a window: margins are doubled at the beginning (20/50 points) and
+  // narrow down to 10/25 at the end.
+  // Without a reset time (window not started), fixed thresholds: yellow ≤40 %, red <15 %.
+  function colorFor(p, kind, v) {
+    if (p == null) return 'transparent';
+    const yellow = '#facc15', red = '#f87171', good = kind === 'session' ? '#22d3ee' : '#4ade80';
+    if (v && v.resetsAt) {
+      const minutes = v.minutes || (kind === 'session' ? 300 : 10080);
+      const toGo = Math.max(0, Math.min(1, (v.resetsAt - Date.now()) / (minutes * 60000)));
+      const deviation = p - toGo * 100; // negative = spending faster than the even pace
+      const slack = 1 + toGo;
+      return p < 15 || deviation < -25 * slack ? red : p < 20 || deviation < -10 * slack ? yellow : good;
+    }
+    return p > 40 ? good : p >= 15 ? yellow : red;
+  }
+
+  function duration(m) {
+    const h = Math.floor(m / 60), d = Math.floor(h / 24);
+    if (d > 0) return `${d}d ${h % 24}h`;
+    if (h > 0) return `${h}h ${m % 60}m`;
+    return `${m}m`;
+  }
+
+  // A window that already reset: the next one doesn't start until the next use, so it's blank
+  // (same as Claude, whose API sends no reset time for a window that hasn't started).
+  function timeLeft(v) {
+    if (!v || !v.resetsAt) return '';
+    const ms = v.resetsAt - Date.now();
+    return ms <= 0 ? '' : duration(Math.floor(ms / 60000));
+  }
+
+  function ring(kind, p, v) {
+    const { r, width } = RINGS[kind];
+    const c = 2 * Math.PI * r;
+    const full = p == null ? 0 : p / 100;
+    return `<circle class="track" cx="32" cy="32" r="${r}" stroke-width="${width}"/>
+      <circle class="ring" cx="32" cy="32" r="${r}" stroke-width="${width}"
+        stroke="${colorFor(p, kind, v)}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - full)}"
+        transform="rotate(-90 32 32)" ${full === 0 ? 'opacity="0"' : ''}/>`;
+  }
+
+  // Short age for the badge: "12m", "3h", "2d".
+  function shortAge(ms) {
+    const m = Math.max(1, Math.round((Date.now() - ms) / 60000)), h = Math.floor(m / 60);
+    return m < 60 ? `${m}m` : h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
+  }
+
+  function column({ key, color }, d) {
+    const ses = d.error ? null : remaining(d.session);
+    const wk = d.error ? null : remaining(d.weekly);
+    const fmt = (p) => (p == null ? '–' : `${Math.round(p)}%`);
+    const foot = d.error
+      ? `<div class="error">${d.error}</div>`
+      : `<div class="rows">
+          <span class="label">5h</span><span class="pct" style="color:${colorFor(ses, 'session', d.session)}">${fmt(ses)}</span><span class="t">${timeLeft(d.session)}</span>
+          <span class="label">Wk</span><span class="pct" style="color:${colorFor(wk, 'weekly', d.weekly)}">${fmt(wk)}</span><span class="t">${timeLeft(d.weekly)}</span>
+        </div>`;
+    // Dimmed reading (Claude with the API failing, Codex read from its logs): its age goes in a grey badge over
+    // the edge of the ring, overlaid, so the widget size doesn't change (it would shuffle whatever is stuck to it).
+    const age = d.stale && d.updated ? shortAge(d.updated) : '';
+    return `<div class="prov${d.stale ? ' stale' : ''}">${age ? `<div class="badge">${age}</div>` : ''}
+      <svg class="rings" viewBox="0 0 64 64">
+        ${ring('session', ses, d.session)}${ring('weekly', wk, d.weekly)}
+        <svg x="23" y="23" width="18" height="18" viewBox="0 0 24 24"><path fill="${color}" d="${ICONS[key]}"/></svg>
+      </svg>${foot}</div>`;
+  }
+
+  function paint() {
+    if (!last) return;
+    const root = document.getElementById('root');
+    root.innerHTML = PROVIDERS.filter((p) => last[p.key]).map((p) => column(p, last[p.key])).join('<div class="sep"></div>');
+    measure();
+  }
+
+  function measure() {
+    if (!last) return; // no data yet: #root is empty
+    const root = document.getElementById('root');
+    root.style.width = root.style.height = ''; // natural size (without the previous fill)
+    const box = root.getBoundingClientRect();
+    window.bridge.setSize(Math.ceil(box.width), Math.ceil(box.height));
+  }
+
+  const grip = document.getElementById('grip');
+  grip.addEventListener('pointerdown', (e) => { grip.setPointerCapture(e.pointerId); window.bridge.resize(true); });
+  grip.addEventListener('lostpointercapture', () => window.bridge.resize(false));
+  window.bridge.onGripChange((corner) => { document.body.dataset.grip = corner; });
+  // Right-click anywhere: the widget menu.
+  document.addEventListener('contextmenu', (e) => { e.preventDefault(); window.bridge.menu(); });
+  // Drag with the left button anywhere except the grip; main.js moves the window.
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('#grip')) return;
+    e.preventDefault();
+    document.body.setPointerCapture(e.pointerId);
+    window.bridge.move(true, e.ctrlKey);
+  });
+  window.bridge.onSelection((state) => {
+    document.body.classList.toggle('active', state !== '');
+    document.body.classList.toggle('group', state === 'group');
+  });
+  document.body.addEventListener('lostpointercapture', () => window.bridge.move(false));
+  document.body.addEventListener('pointercancel', () => window.bridge.move(false));
+  window.addEventListener('blur', () => { window.bridge.move(false); window.bridge.resize(false); });
+  // The window is rounded up to whole px: the background is stretched to its exact size (otherwise a transparent
+  // strip under 1 px is left, which looks like a gap with another widget stuck below).
+  window.bridge.onFill(({ width, height }) => {
+    const root = document.getElementById('root');
+    root.style.width = `${width}px`;
+    root.style.height = `${height}px`;
+  });
+  window.addEventListener('resize', measure); // zoom changes the page size: fit the window again
+
+  window.bridge.onData((d) => { last = d; paint(); });
+  window.bridge.get().then((d) => { last = d; paint(); });
+  setInterval(paint, 30 * 1000); // countdowns advance between queries
+</script>
+</body>
+</html>

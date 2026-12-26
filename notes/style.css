@@ -1,0 +1,67 @@
+html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+body {
+  font: 600 10.5px/1.25 "Segoe UI", system-ui, sans-serif;
+  color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.9), 0 0 4px rgba(0,0,0,.6);
+  user-select: none; -webkit-app-region: no-drag; cursor: default;
+}
+#root {
+  box-sizing: border-box; width: 100%; height: 100%;
+  display: flex; flex-direction: column; gap: 8px; padding: 8px 10px;
+  background: rgba(0,0,0,var(--opacity,.5)); border: 1px solid rgba(255,255,255,.22);
+  border-radius: 12px; transition: border-color .15s;
+}
+/* Only the selected note shows the orange border and the resize handles:
+   that way the bottom edge of one note and the top edge of the next don't compete when stacked. */
+body.active #root { border-color: rgba(217,119,87,.9); }
+body:not(.active) .edge, body:not(.active) #grip, body.group .edge, body.group #grip { display: none; }
+header { display: flex; align-items: center; justify-content: space-between; flex: 0 0 18px; }
+.title { display: flex; align-items: center; gap: 6px; opacity: .8; font-weight: 500; }
+.title svg { width: 13px; height: 13px; fill: none; stroke: #D97757; stroke-width: 1.6; stroke-linejoin: round; }
+#note {
+  -webkit-app-region: no-drag; box-sizing: border-box; display: block;
+  flex: 1; min-height: 0; width: 100%; margin: 0; padding: 0 3px 0 0;
+  border: 0; outline: none; resize: none; background: transparent;
+  color: inherit; font: 400 var(--font-size, 13px)/1.5 "Segoe UI", system-ui, sans-serif;
+  text-shadow: inherit; user-select: text; cursor: text; overflow-y: auto;
+  overflow-wrap: anywhere; tab-size: 4; caret-color: #D97757;
+  white-space: pre-wrap;
+}
+#note:empty::before { content: attr(data-placeholder); color: rgba(255,255,255,.45); pointer-events: none; }
+#note strong { font-weight: 700; }
+#note .mark { display: none; }
+#counter { color: #a3a3a3; font-weight: 400; font-size: 10px; text-shadow: none; margin-right: 4px; font-variant-numeric: tabular-nums; }
+#note::selection { background: rgba(217,119,87,.5); }
+#note::-webkit-scrollbar { width: 4px; }
+#note::-webkit-scrollbar-thumb { background: rgba(255,255,255,.22); border-radius: 3px; }
+footer { flex: 0 0 11px; font-size: 9px; font-weight: 500; opacity: .5; }
+body.error footer { color: #fca5a5; opacity: 1; }
+#grip {
+  z-index: 11;
+  position: fixed; right: 2px; bottom: 2px; width: 12px; height: 12px;
+  -webkit-app-region: no-drag; cursor: nwse-resize; opacity: .3; transition: opacity .2s;
+  background: linear-gradient(135deg, transparent 45%, #fff 45% 52%, transparent 52% 65%, #fff 65% 72%, transparent 72%);
+}
+#grip:hover { opacity: .8; }
+body[data-grip^="top"] #grip { bottom: auto; top: 2px; }
+body[data-grip$="left"] #grip { right: auto; left: 2px; }
+body[data-grip="bottom-left"] #grip { transform: scaleX(-1); cursor: nesw-resize; }
+body[data-grip="top-right"] #grip { transform: scaleY(-1); cursor: nesw-resize; }
+body[data-grip="top-left"] #grip { transform: rotate(180deg); }
+.edge { position: fixed; z-index: 10; -webkit-app-region: no-drag; touch-action: none; }
+.edge[data-side="left"], .edge[data-side="right"] { top: 14px; bottom: 14px; width: 5px; cursor: ew-resize; }
+.edge[data-side="left"] { left: 0; }
+.edge[data-side="right"] { right: 0; }
+.edge[data-side="top"], .edge[data-side="bottom"] { left: 14px; right: 14px; height: 5px; cursor: ns-resize; }
+.edge[data-side="top"] { top: 0; }
+.edge[data-side="bottom"] { bottom: 0; }
+.corner { width: 14px; height: 14px; }
+.corner[data-side^="top"] { top: 0; }
+.corner[data-side^="bottom"] { bottom: 0; }
+.corner[data-side$="left"] { left: 0; }
+.corner[data-side$="right"] { right: 0; }
+.corner[data-side="top-left"], .corner[data-side="bottom-right"] { cursor: nwse-resize; }
+.corner[data-side="top-right"], .corner[data-side="bottom-left"] { cursor: nesw-resize; }
+body[data-grip="top-left"] .corner[data-side="top-left"],
+body[data-grip="top-right"] .corner[data-side="top-right"],
+body[data-grip="bottom-left"] .corner[data-side="bottom-left"],
+body[data-grip="bottom-right"] .corner[data-side="bottom-right"] { display: none; }

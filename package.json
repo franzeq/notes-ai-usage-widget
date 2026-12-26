@@ -1,0 +1,16 @@
+{
+  "name": "notes-ai-usage-widget",
+  "version": "1.0.0",
+  "description": "Floating desktop notes plus a widget with your remaining Claude and Codex usage (5-hour and weekly limits)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "keywords": ["claude", "codex", "usage", "rate-limit", "notes", "widget", "electron", "windows"],
+  "author": "franzeq",
+  "license": "MIT",
+  "type": "commonjs",
+  "devDependencies": {
+    "electron": "^44.7.0"
+  }
+}
